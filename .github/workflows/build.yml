@@ -13,42 +13,31 @@ defaults:
 
 jobs:
 
+  # Jobs are split per OS so tests only wait for their own OS builds.
+  # Steps are defined once in the linux jobs and reused via YAML anchors.
+
   ###########################################################
-  build:
+  build-linux:
   ###########################################################
     runs-on: ${{ matrix.runner }}
 
     strategy:
       fail-fast: false
       matrix:
-        target: [linux, darwin, windows]
+        target: [linux]
         architecture: [64, arm64]
-        build_system: [make, cmake, cmake-mingw, cmake-clang-cl, vs2026, makegcc14]
+        build_system: [make, cmake, makegcc14]
 
         include:
           - target: linux
-            archive_ext: tar.gz
-
-          - target: linux
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             haxe_nightly_dir: linux64
+            archive_ext: tar.gz
 
           - target: linux
             architecture: arm64
             runner: ubuntu-24.04-arm
             haxe_nightly_dir: linux-arm64
-
-          - target: darwin
-            haxe_nightly_dir: mac
-            archive_ext: tar.gz
-
-          - target: darwin
-            architecture: 64
-            runner: macos-15-intel
-
-          - target: darwin
-            architecture: arm64
-            runner: macos-latest
 
           - build_system: cmake
             cmake_configuration: RelWithDebInfo
@@ -68,70 +57,17 @@ jobs:
             archive_ext: zip
 
           - target: windows
+          - architecture: 64
             build_system: cmake
-            cmake_generator: Visual Studio 18 2026
+            download_deps: true
 
-          - target: windows
-            runner: windows-latest
-            build_system: cmake-mingw
-
-          - target: windows
-            build_system: cmake-clang-cl
-            cmake_generator: Visual Studio 18 2026
-
-          - target: windows
-            architecture: 64
-            ffmpeg_url: https://github.com/HaxeFoundation/hashlink/files/5648056/ffmpeg-3.4.2-win64-dev.zip
-            architecture_string: x64
-
-        exclude:
-          - target: linux
-            build_system: vs2026
-
-          - target: darwin
-            build_system: vs2026
-
-          - target: darwin
-            architecture: 32
-
-          - target: windows
-            architecture: arm64
-
-          - target: windows
-            build_system: make
-
-          - target: darwin
-            build_system: makegcc14
-
-          - target: windows
-            build_system: makegcc14
-
-          - target: darwin
-            build_system: cmake-mingw
-
-          - target: linux
-            build_system: cmake-mingw
-
-          - target: darwin
-            build_system: cmake-clang-cl
-
-          - target: linux
-            build_system: cmake-clang-cl
-
-    steps:
+    steps: &build-steps
     - name: "SCM Checkout"
       uses: actions/checkout@v7
 
     - name: "Add msbuild to PATH"
       if: matrix.build_system == 'vs2026'
       uses: microsoft/setup-msbuild@v3
-
-    - name: "Mac homebrew workaround"
-      if: matrix.target == 'darwin'
-      run: |
-        # see https://github.com/Homebrew/homebrew-core/issues/165793#issuecomment-1989441193
-        # see https://github.com/Homebrew/brew/blob/master/.github/workflows/tests.yml
-        brew unlink python && brew link --overwrite python
 
     - name: "Install: Required Dev Packages"
       run: |
@@ -147,15 +83,19 @@ jobs:
             fi
 
             sudo apt-get update -y
-            sudo apt-get install --no-install-recommends -y \
-              libmbedtls-dev${SUFFIX} \
-              libopenal-dev${SUFFIX} \
-              libpng-dev${SUFFIX} \
-              libturbojpeg-dev${SUFFIX} \
-              libuv1-dev${SUFFIX} \
-              libvorbis-dev${SUFFIX} \
-              libsqlite3-dev${SUFFIX} \
-              ${EXTRA_APT_PKGS}
+            if [[ "${{ matrix.download_deps }}" == true ]]; then
+              sudo apt-get install --no-install-recommends -y zlib1g-dev
+            else
+              sudo apt-get install --no-install-recommends -y \
+                libmbedtls-dev${SUFFIX} \
+                libopenal-dev${SUFFIX} \
+                libpng-dev${SUFFIX} \
+                libturbojpeg-dev${SUFFIX} \
+                libuv1-dev${SUFFIX} \
+                libvorbis-dev${SUFFIX} \
+                libsqlite3-dev${SUFFIX} \
+                ${EXTRA_APT_PKGS}
+            fi
 
             # ref https://github.com/libsdl-org/SDL/blob/main/docs/README-linux.md#build-dependencies
             sudo apt-get install --no-install-recommends -y \
@@ -204,7 +144,7 @@ jobs:
             else
               SDL_SUFFIX=VC
             fi
-            curl -fsSL --retry 3 --retry-delay 5 -o /tmp/sdl.zip https://www.libsdl.org/release/SDL3-devel-3.4.10-${SDL_SUFFIX}.zip
+            curl -fsSL --retry 3 --retry-delay 5 -o /tmp/sdl.zip https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-devel-3.4.10-${SDL_SUFFIX}.zip
             curl -fsSL --retry 3 --retry-delay 5 -o /tmp/openal.zip https://github.com/kcat/openal-soft/releases/download/1.23.1/openal-soft-1.23.1-bin.zip
             curl -fsSL --retry 3 --retry-delay 5 -o /tmp/ffmpeg.zip ${{ matrix.ffmpeg_url }}
             7z x /tmp/sdl.zip    -oinclude; mv include/SDL3*   include/sdl
@@ -245,7 +185,7 @@ jobs:
         haxelib list
 
     - name: "Build and install SDL3"
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && !matrix.download_deps
       run: |
         wget https://github.com/libsdl-org/SDL/releases/download/release-3.4.10/SDL3-3.4.10.tar.gz
         tar -xzvf SDL3-3.4.10.tar.gz
@@ -288,7 +228,9 @@ jobs:
                   -DCMAKE_TOOLCHAIN_FILE=other/cmake/linux32.toolchain.cmake
                 ;;
               linux*)
-                cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.cmake_configuration }}
+                cmake -B build -DCMAKE_BUILD_TYPE=${{ matrix.cmake_configuration }} \
+                  -DFLAT_INSTALL_TREE=ON \
+                  ${{ matrix.download_deps && '-DDOWNLOAD_DEPENDENCIES=ON' || '' }}
                 ;;
             esac
 
@@ -362,23 +304,21 @@ jobs:
             ${{ env.WINDOWS_BUILD_FOLDER }}/hl.exe --version
             ;;
           make*)
-            if [[ ${{ matrix.architecture }} != arm64 ]]; then
-              ./hl --version
-              case ${{ matrix.target }} in
-                linux)  ldd -v ./hl ;;
-                darwin) otool -L ./hl ;;
-              esac
+            ./hl --version
+            case ${{ matrix.target }} in
+              linux)  ldd -v ./hl ;;
+              darwin) otool -L ./hl ;;
+            esac
 
-              haxe -hl hello.hl -cp other/tests -main HelloWorld -D interp \
-                ${{ matrix.architecture == 32 && '-D hl-legacy32' || '' }}
-              ./hl hello.hl
+            haxe -hl hello.hl -cp other/tests -main HelloWorld -D interp \
+              ${{ matrix.architecture == 32 && '-D hl-legacy32' || '' }}
+            ./hl hello.hl
 
-              # ensure the executable still works when installed globally
-              cp hello.hl /tmp
-              pushd /tmp
-              hl hello.hl
-              popd
-            fi
+            # ensure the executable still works when installed globally
+            cp hello.hl /tmp
+            pushd /tmp
+            hl hello.hl
+            popd
 
             haxe -hl src/_main.c -cp other/tests -main HelloWorld
             make hlc
@@ -431,6 +371,76 @@ jobs:
         name: ${{ matrix.target }}-${{ matrix.build_system }}-${{ matrix.architecture }}
         path: ${{ env.HASHLINK_DISTRIBUTION }}
 
+  ###########################################################
+  build-darwin:
+  ###########################################################
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [darwin]
+        architecture: [64, arm64]
+        build_system: [make, cmake]
+
+        exclude:
+          # no Homebrew bottles on Intel: brew bundle builds from source (~40min), cmake covers x86_64
+          - architecture: 64
+            build_system: make
+
+        include:
+          - target: darwin
+            haxe_nightly_dir: mac
+            archive_ext: tar.gz
+
+          - target: darwin
+            architecture: 64
+            runner: macos-15-intel
+
+          - target: darwin
+            architecture: arm64
+            runner: macos-latest
+
+          - build_system: cmake
+            cmake_configuration: RelWithDebInfo
+
+    steps: *build-steps
+
+  ###########################################################
+  build-windows:
+  ###########################################################
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows]
+        architecture: [64]
+        build_system: [cmake, cmake-mingw, cmake-clang-cl, vs2026]
+
+        include:
+          - target: windows
+            runner: windows-2025 # has VS 2026 preinstalled which supports PlatformToolset <= v145, WindowsTargetPlatformVersion 10
+            haxe_nightly_dir: windows64
+            archive_ext: zip
+            ffmpeg_url: https://github.com/HaxeFoundation/hashlink/files/5648056/ffmpeg-3.4.2-win64-dev.zip
+            architecture_string: x64
+
+          - build_system: cmake
+            cmake_configuration: RelWithDebInfo
+            cmake_generator: Visual Studio 18 2026
+
+          - build_system: cmake-mingw
+            cmake_configuration: RelWithDebInfo
+
+          - build_system: cmake-clang-cl
+            cmake_configuration: RelWithDebInfo
+            cmake_generator: Visual Studio 18 2026
+
+          - build_system: vs2026
+            msbuild_configuration: Release
+
+    steps: *build-steps
 
   build-android:
     runs-on: ubuntu-latest
@@ -459,59 +469,40 @@ jobs:
           -DANDROID_PLATFORM=24 -DANDROID_ABI=arm64-v8a -DBUILD_SHARED_LIBS=OFF -DWITH_VM=OFF
         cmake --build build
 
-  haxe-test-suite:
-    needs: build
-    env:
-      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  ###########################################################
+  haxe-test-linux:
+  ###########################################################
+    needs: build-linux
     strategy:
       fail-fast: false
       matrix:
-        os: [darwin, linux, windows]
+        os: [linux]
         architecture: [x86_64, arm64]
         include:
-        - architecture: arm64
-          test-flags: --skip-hl-jit # not yet supported
-
         - os: linux
-          runner: ubuntu-latest
+          runner: ubuntu-24.04
+          build_system: cmake
 
         - os: linux
           architecture: arm64
           runner: ubuntu-24.04-arm
-
-        - os: darwin
-          architecture: x86_64
-          runner: macos-15-intel
-
-        - os: darwin
-          architecture: arm64
-          runner: macos-latest
-
-        - os: windows
-          runner: windows-2025-vs2026
-
-        exclude:
-        - os: darwin
-          architecture: x86_32
-
-        - os: windows
-          architecture: arm64
+          build_system: make
 
     runs-on: ${{ matrix.runner }}
-    steps:
+    steps: &haxe-test-steps
     - uses: actions/checkout@v7
     - name: Download binary
       uses: actions/download-artifact@v8
       with:
         name: |
-          ${{ matrix.os }}-${{ matrix.os == 'windows' && 'vs2026' || 'make' }}-${{
+          ${{ matrix.os }}-${{ matrix.build_system }}-${{
             matrix.architecture == 'arm64' && 'arm64' ||
             matrix.architecture == 'x86_64' && '64' ||
             matrix.architecture == 'x86_32' && '32'
           }}
 
     - name: Install apt packages
-      if: matrix.os == 'linux'
+      if: matrix.os == 'linux' && matrix.build_system == 'make'
       run: |
         if [ ${{matrix.architecture}} == x86_32 ]; then
           sudo dpkg --add-architecture i386
@@ -522,10 +513,10 @@ jobs:
         fi
         sudo apt-get update -qqy
         sudo apt-get install -qqy libpng16-16t64${SUFFIX} libjpeg-turbo8${SUFFIX} libturbojpeg${SUFFIX} zlib1g${SUFFIX} libogg0${SUFFIX} libvorbis0a${SUFFIX} \
-          libvorbisfile3${SUFFIX} libvorbisenc2${SUFFIX} libsqlite3-0${SUFFIX} ${EXTRA_APT_PKGS}
+          libvorbisfile3${SUFFIX} libvorbisenc2${SUFFIX} libsqlite3-0${SUFFIX} libmbedtls14t64${SUFFIX} ${EXTRA_APT_PKGS}
 
     - name: Install brew packages
-      if: matrix.os == 'darwin'
+      if: matrix.os == 'darwin' && matrix.build_system == 'make'
       run: |
         brew update
         brew install libpng jpeg-turbo libvorbis sqlite mbedtls
@@ -546,19 +537,22 @@ jobs:
         tar -xvzf hashlink-*.tar.gz
         cd $(echo hashlink-*/)
         sudo mkdir -p /usr/local/{bin,lib,include}
-        if [[ "${{ matrix.architecture }}" == "arm64" ]]; then
-          printf "#!/bin/sh\necho Jit is not supported on arm64\n" > /usr/local/bin/hl
-          chmod +x /usr/local/bin/hl
-        else
-          sudo cp hl /usr/local/bin/
-        fi
+        sudo cp hl /usr/local/bin/
         sudo cp libhl.* *.hdll /usr/local/lib/
+        # cmake package already bundles shared third-party libs
+        if [[ "${{ matrix.os }}-${{ matrix.build_system }}" == "darwin-cmake" ]]; then
+          sudo cp *.dylib /usr/local/lib/
+          otool -L *.hdll
+        elif [[ "${{ matrix.os }}-${{ matrix.build_system }}" == "linux-cmake" ]]; then
+          sudo cp *.so* /usr/local/lib/
+          ldd *.hdll
+        fi
         sudo cp include/* /usr/local/include/
 
     - name: Install binary (Windows)
       if: matrix.os == 'windows'
       run: |
-        unzip hashlink-*.zip
+        7z x hashlink-*.zip
         echo $(cygpath -w $(pwd)/hashlink-*/) >> $GITHUB_PATH
 
     - name: Check binary
@@ -591,6 +585,7 @@ jobs:
         ref: ${{ steps.haxe_sha.outputs.sha }}
 
     - name: Test
+      timeout-minutes: 20
       run: |
         if [[ "${{ matrix.os }}" == "darwin" ]]; then
           echo "" > sys/compile-fs.hxml
@@ -599,10 +594,51 @@ jobs:
       working-directory: haxe/tests
 
   ###########################################################
+  haxe-test-darwin:
+  ###########################################################
+    needs: build-darwin
+    env:
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [darwin]
+        architecture: [x86_64, arm64]
+        include:
+        - os: darwin
+          runner: macos-15-intel
+          build_system: cmake
+
+        - os: darwin
+          architecture: arm64
+          runner: macos-latest
+          build_system: make
+
+    runs-on: ${{ matrix.runner }}
+    steps: *haxe-test-steps
+
+  ###########################################################
+  haxe-test-windows:
+  ###########################################################
+    needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows]
+        architecture: [x86_64]
+        include:
+        - os: windows
+          runner: windows-2025
+          build_system: vs2026
+
+    runs-on: ${{ matrix.runner }}
+    steps: *haxe-test-steps
+
+  ###########################################################
   publish-latest-release:
   ###########################################################
     runs-on: ubuntu-latest
-    needs: [build, haxe-test-suite]
+    needs: [build-linux, build-darwin, build-windows, haxe-test-linux, haxe-test-darwin, haxe-test-windows]
     if: github.ref == 'refs/heads/master'
     concurrency: publish-latest-release # https://docs.github.com/en/actions/reference/workflow-syntax-for-github-actions#jobsjob_idconcurrency
 
@@ -611,8 +647,21 @@ jobs:
     - name: "SCM Checkout"
       uses: actions/checkout@v7
 
+    # not the action's own extraction: its streaming unzip can stop early on a PK\x07\x08 copied
+    # from a CPack zip inside the artifact ("Artifact download failed after 5 retries"),
+    # see also actions/download-artifact#339
     - name: "Get: all build artifacts"
       uses: actions/download-artifact@v8
+      with:
+        path: _artifacts
+        skip-decompress: true
+
+    - name: "Extract build artifacts"
+      run: |
+        set -eu
+        for zip in _artifacts/*/*; do
+          unzip -q "$zip" -d "$(basename "$(dirname "$zip")")"
+        done
 
     - name: "Delete previous 'latest' release"
       env:
@@ -636,7 +685,7 @@ jobs:
           --title "HashLink Nightly Build" \
           "darwin-cmake-64/hashlink-${short_commit}-darwin-cmake.tar.gz#hashlink-latest-darwin.tar.gz" \
           "darwin-cmake-arm64/hashlink-${short_commit}-darwin-arm64-cmake.tar.gz#hashlink-latest-darwin-arm64.tar.gz" \
-          "linux-make-64/hashlink-${short_commit}-linux-amd64.tar.gz#hashlink-latest-linux-amd64.tar.gz" \
+          "linux-cmake-64/hashlink-${short_commit}-linux-amd64-cmake.tar.gz#hashlink-latest-linux-amd64.tar.gz" \
           "linux-make-arm64/hashlink-${short_commit}-linux-arm64.tar.gz#hashlink-latest-linux-arm64.tar.gz" \
           "windows-vs2026-64/hashlink-${short_commit}-win64.zip#hashlink-latest-win64.zip" \
           "windows-cmake-mingw-64/hashlink-${short_commit}-win64-cmake-mingw.zip#hashlink-latest-win64-mingw.zip"

@@ -25,12 +25,6 @@
 #include <hlmodule.h>
 #include <math.h>
 
-#ifdef HL_MINGW
-#	define SETJMP_FUN	_setjmp
-#else
-#	define SETJMP_FUN	setjmp
-#endif
-
 typedef enum {
 	LOAD_ADDR,
 	LOAD_CONST,
@@ -67,8 +61,17 @@ typedef enum {
 	STACK_OFFS,
 	CATCH,
 	ADDRESS,
+	FMATH,
 	NOP,
 } emit_op;
+
+typedef enum {
+	FM_SQRT,
+	FM_ABS,
+	FM_FLOOR,
+	FM_CEIL,
+	FM_ISNAN,
+} fmath_op;
 
 typedef enum {
 	M_NONE,
@@ -203,10 +206,14 @@ typedef struct {
 	ereg stack_reg;
 	ereg stack_pos;
 	int stack_align;
+	int min_stack_args_size;
+	int min_native_stack_args_size; // 0 : push stack args, otherwise store them in the native layout for all calls
 	int debug_prefix_size;
+	int stub_regs;
 	ereg req_bit_shifts;
 	ereg req_div_a;
 	ereg req_div_b;
+	int fmath_ops;
 } regs_config;
 
 typedef struct {
@@ -304,7 +311,7 @@ static void __ignore( void *value ) {}
 void hl_jit_error( const char *msg, const char *func, int line );
 
 void *hl_jit_code( jit_ctx *ctx, hl_module *m, int *codesize, hl_debug_infos **debug, hl_module *previous );
-void hl_jit_patch_method( void *old_fun, void **new_fun_table );
+void hl_jit_patch_method( void *old_fun, void **slot );
 
 static ereg _reg_chk( ereg r, rkind k, ereg ret ) {
 	if( REG_KIND(r) != k ) jit_assert();

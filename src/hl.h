@@ -439,6 +439,7 @@ typedef struct {
 	int size;
 	bool hasptr;
 	int *offsets;
+	const uchar **pnames;
 } hl_enum_construct;
 
 typedef struct {
@@ -458,9 +459,12 @@ struct hl_type {
 		hl_type_virtual *virt;
 		hl_type	*tparam;
 	};
-	void **vobj_proto;
+	void **vobj_table;
 	unsigned int *mark_bits;
 };
+
+#define hl_vobj_proto(t)			((void**)((hl_type*)(t) + 1))
+#define hl_type_proto_slots(nproto)	(1 + ((nproto) * sizeof(void*) + sizeof(hl_type) - 1) / sizeof(hl_type))
 
 C_FUNCTION_BEGIN
 
@@ -615,6 +619,23 @@ typedef char pchar;
 
 #include <setjmp.h>
 
+// On macOS, setjmp/longjmp also save and restore the signal mask (two syscalls),
+// which HashLink does not need for traps or for saving GC registers.
+#ifdef HL_MAC
+#	define hl_setjmp	_setjmp
+#	define hl_longjmp	_longjmp
+#else
+#	define hl_setjmp	setjmp
+#	define hl_longjmp	longjmp
+#endif
+
+// Address of the setjmp function called by the JIT: on MinGW, setjmp is a macro.
+#ifdef HL_MINGW
+#	define SETJMP_FUN	_setjmp
+#else
+#	define SETJMP_FUN	hl_setjmp
+#endif
+
 typedef struct {
 	pchar* file_path;
 	pchar** sys_args;
@@ -635,6 +656,8 @@ typedef struct {
 	int closure_stack_capture;
 	bool is_debugger_enabled;
 	bool is_debugger_attached;
+	int (*hot_sync_statics)( hl_type *t, int word );
+	bool hot_reload;
 } hl_setup_t;
 
 HL_API hl_setup_t hl_setup;
@@ -834,6 +857,7 @@ HL_API void hl_global_lock( bool lock );
 
 HL_API void *hl_alloc_executable_memory( int size );
 HL_API void hl_free_executable_memory( void *ptr, int size );
+HL_API void hl_flush_executable_memory( void *code, int size );
 
 // ----------------------- BUFFER --------------------------------------------------
 
@@ -952,8 +976,9 @@ struct _hl_trap_ctx {
 	jmp_buf buf;
 	hl_trap_ctx *prev;
 	vdynamic *tcheck;
+	void **tchecks;
 };
-#define hl_trap(ctx,r,label) { hl_thread_info *__tinf = hl_get_thread(); ctx.tcheck = NULL; ctx.prev = __tinf->trap_current; __tinf->trap_current = &ctx; if( setjmp(ctx.buf) ) { r = __tinf->exc_value; goto label; } }
+#define hl_trap(ctx,r,label) { hl_thread_info *__tinf = hl_get_thread(); ctx.tcheck = NULL; ctx.tchecks = NULL; ctx.prev = __tinf->trap_current; __tinf->trap_current = &ctx; if( hl_setjmp(ctx.buf) ) { r = __tinf->exc_value; goto label; } }
 #define hl_endtrap(ctx)	hl_get_thread()->trap_current = ctx.prev
 
 #define HL_EXC_MAX_STACK	0x100
@@ -963,6 +988,7 @@ struct _hl_trap_ctx {
 #define HL_THREAD_INVISIBLE	16
 #define HL_THREAD_PROFILER_PAUSED 32
 #define HL_EXC_KILL			64
+#define HL_EXC_STACK_OVERFLOW	128
 #define HL_TREAD_TRACK_SHIFT 16
 
 #define HL_TRACK_ALLOC		1
